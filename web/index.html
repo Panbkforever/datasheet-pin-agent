@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>芯片手册助手</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><rect x="7" y="7" width="18" height="18" rx="5" stroke="currentColor" stroke-width="2.2"/><path d="M12 12h8v8h-8zM12 3v4M20 3v4M12 25v4M20 25v4M3 12h4M3 20h4M25 12h4M25 20h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div>
+        <div><strong>芯片手册助手</strong><span>DATASHEET AGENT</span></div>
+      </div>
+      <button class="new-chat" id="newChat"><span class="plus">＋</span> 新建会话</button>
+      <div class="side-heading"><span>会话记录</span><span id="sessionCount"></span></div>
+      <div class="session-list" id="sessionList" aria-label="会话记录"></div>
+      <div class="sidebar-bottom">
+        <div class="small-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6l7-3z" stroke="currentColor" stroke-width="1.7"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></div>
+        <div><strong>本地会话</strong><span>对话保存在服务器</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="mobile-menu icon-button" id="toggleSidebar" aria-label="打开会话列表">☰</button>
+        <div class="top-title"><span class="top-label">工作台</span><span class="top-divider"></span><strong id="headerTitle">新会话</strong></div>
+        <div class="top-actions"><span class="connection"><span></span>Agent 已连接</span><button class="document-button" id="openDocument"><svg viewBox="0 0 24 24" fill="none"><path d="M7 3.5h7l4 4v13H7zM14 3.5v4h4M10 12h5M10 15.5h5" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>选择文档</button></div>
+      </header>
+
+      <div class="contextbar" id="contextBar">
+        <div class="context-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M6.5 3.5H14l4 4v13H6.5zM14 3.5v4h4" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 13h5M9.5 16h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></div>
+        <div class="context-copy"><span>当前文档</span><strong id="documentName">尚未选择 PDF</strong></div>
+        <div id="vendorBadge" class="vendor-badge" hidden></div>
+        <button id="changeDocument" class="text-button">选择文档</button>
+      </div>
+
+      <div class="conversation" id="conversation">
+        <div class="conversation-inner">
+          <section class="welcome" id="welcome">
+            <div class="welcome-emblem"><svg viewBox="0 0 40 40" fill="none"><rect x="8" y="8" width="24" height="24" rx="7" stroke="currentColor" stroke-width="2"/><rect x="15" y="15" width="10" height="10" rx="2" stroke="currentColor" stroke-width="2"/><path d="M15 4v4M25 4v4M15 32v4M25 32v4M4 15h4M4 25h4M32 15h4M32 25h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div>
+            <div class="eyebrow"><span></span> 您的芯片手册工作台</div>
+            <h1>让手册信息，<br><span>触手可及。</span></h1>
+            <p>从一份数据手册开始。提取封装与引脚信息，<br class="desktop-break">或对已有的结果继续提问。</p>
+            <div class="suggestions" aria-label="建议问题">
+              <button class="suggestion" data-prompt="请提取当前文档的引脚和封装信息，并报告结果。">
+                <span class="suggestion-icon blue">▤</span><span><strong>提取引脚信息</strong><small>解析当前选中的 PDF</small></span><span class="chevron">›</span>
+              </button>
+              <button class="suggestion" data-prompt="请列出已有的 PDF 抽取结果和其中记录的封装名称。">
+                <span class="suggestion-icon violet">⌕</span><span><strong>查看已有结果</strong><small>继续查询已处理的手册</small></span><span class="chevron">›</span>
+              </button>
+            </div>
+          </section>
+          <div class="messages" id="messages" aria-live="polite"></div>
+          <div class="thinking" id="thinking" hidden><span class="avatar agent-avatar">✦</span><div><strong>芯片手册助手</strong><span class="thinking-label"><i></i><i></i><i></i> 正在处理，抽取任务可能需要几分钟</span></div></div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <form class="composer" id="chatForm">
+          <textarea id="messageInput" rows="1" placeholder="输入你的问题，例如：查询 DIR 引脚的信息" aria-label="输入消息"></textarea>
+          <div class="composer-bottom"><span>↵ 发送　·　Shift + ↵ 换行</span><button type="submit" id="sendButton" aria-label="发送消息"><svg viewBox="0 0 24 24" fill="none"><path d="M12 19V5m0 0-6 6m6-6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+        </form>
+        <p class="disclaimer">AI 生成内容可能存在错误，请对照原始手册核实。使用模型及抽取服务可能产生费用。</p>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="documentDialog">
+    <form method="dialog" id="documentForm" class="modal">
+      <div class="modal-head"><div><span class="modal-kicker">文档设置</span><h2>选择数据手册</h2><p>选择服务器上的 PDF 和对应厂商。</p></div><button class="icon-button close-button" value="cancel" aria-label="关闭">✕</button></div>
+      <label for="documentSelect">选择 PDF 文件</label>
+      <select id="documentSelect"><option value="">选择服务器上的文件</option></select>
+      <label for="documentPath">文件路径</label>
+      <input id="documentPath" type="text" placeholder="/root/autodl-tmp/pdf_ST/文件.pdf" autocomplete="off">
+      <label for="vendorSelect">厂商</label>
+      <select id="vendorSelect"><option value="">请选择厂商</option></select>
+      <div class="modal-note">切换文档后，当前会话不会沿用上一份文档的抽取结果。</div>
+      <p class="modal-error" id="modalError" hidden></p>
+      <div class="modal-actions"><button value="cancel" class="cancel-button">取消</button><button type="button" class="primary-button" id="saveDocument">确认选择</button></div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -72,3 +72,19 @@ Agent 使用独立的 Python 3.11 环境 agent/.venv，LangGraph 负责模型与
     python agent/chat.py --session 会话ID
 
 每个用户轮次会调用 GLM，抽取还启用语义分类，可能收费。仅明确提出抽取时才允许调用抽取工具；查询不应重复抽取。当前会话保存至 sessions/checkpoints.sqlite，目录和数据库限制为当前用户访问，不上传 GitHub。模型调用的上下文保留最近 10 个完整用户轮次；SQLite 检查点与日志仍会保存历史，需自行管理存储。不同会话使用不同 ID，切换 PDF 或厂商清空旧结果绑定。会话中途出错时不会自动重试，需检查日志并新建会话，以避免重复抽取。原来的单次 agent.py 接口不变。
+
+## 网页界面
+
+网页界面可创建和恢复会话、选择服务器上的 PDF 与厂商，并与 Agent 进行多轮对话。网页与命令行使用同一套 LangGraph 会话状态。模型回复和抽取调用可能产生费用。
+
+在服务器启动服务：
+
+    cd /root/autodl-tmp
+    set -a
+    source .env
+    set +a
+    agent/.venv/bin/python agent/web/server.py
+
+服务仅监听服务器的 127.0.0.1:8765，不直接对公网开放。远程使用时需在自己的电脑建立 SSH 端口转发，将本机端口转到服务器的 127.0.0.1:8765，再用浏览器打开本机地址。不要将服务绑定到公网；界面能访问服务器文件并调用付费模型。
+
+web/server.py 使用标准库 HTTP 服务，web/index.html、style.css 和 app.js 是前端文件。服务进程停止或端口转发断开时，页面不可用，已有会话仍保存在 sessions/。

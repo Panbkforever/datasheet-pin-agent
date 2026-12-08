@@ -1,0 +1,81 @@
+"""离线测试网页接口；不调用真实模型。"""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+AGENT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AGENT))
+spec = importlib.util.spec_from_file_location("web_server", AGENT / "web" / "server.py")
+web = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(web)
+
+class WebTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.patches = [
+            patch.object(web, "SESSIONS", self.root / "sessions"),
+            patch.object(web, "DB", self.root / "sessions" / "checkpoints.sqlite"),
+            patch.object(web, "load_config", return_value={"model":"mock","api_key":"mock","base_url":"https://example.invalid"}),
+        ]
+        for item in self.patches: item.start()
+        self.original_make_graph = web.make_graph
+        self.seen = []
+        def model(messages, *args):
+            self.seen.append(messages)
+            return {"choices":[{"message":{"role":"assistant","content":"模拟回答"}}]}
+        def graph(saver, conf, run_dir, python):
+            return self.original_make_graph(saver, conf, run_dir, python, model_call=model)
+        self.patches.append(patch.object(web,"make_graph",side_effect=graph));self.patches[-1].start()
+        def init_run():
+            p = self.root / ("run" + str(time.time_ns()))
+            p.mkdir()
+            return p
+        self.patches.append(patch.object(web,"init_run",side_effect=init_run));self.patches[-1].start()
+        web.setup_db()
+        self.server = web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        self.worker=threading.Thread(target=self.server.serve_forever,daemon=True);self.worker.start()
+        self.base="http://127.0.0.1:"+str(self.server.server_port)
+    def tearDown(self):
+        self.server.shutdown();self.server.server_close();self.worker.join()
+        for item in reversed(self.patches): item.stop()
+        self.temp.cleanup()
+    def request(self,path,data=None,auth=True,origin=None):
+        headers={}
+        if auth: headers["X-Agent-Token"]=web.TOKEN
+        if origin: headers["Origin"]=origin
+        body=None
+        if data is not None:
+            headers["Content-Type"]="application/json";body=json.dumps(data).encode()
+        with urlopen(Request(self.base+path,data=body,headers=headers),timeout=5) as r:
+            return json.load(r)
+    def test_session_and_multi_turn(self):
+        with self.assertRaises(HTTPError):
+            self.request("/api/sessions",auth=False)
+        with self.assertRaises(HTTPError):
+            self.request("/api/sessions",{},origin="https://evil.example")
+        sid=self.request("/api/sessions",{})["id"]
+        pdf=self.root/"test.pdf";pdf.write_bytes(b"%PDF-1.4")
+        self.request("/api/sessions/"+sid+"/document",{"path":str(pdf),"vendor":"ST"})
+        for message in ("你好","请记住刚才的内容"):
+            job=self.request("/api/sessions/"+sid+"/messages",{"text":message})["job_id"]
+            for _ in range(100):
+                result=self.request("/api/jobs/"+job)
+                if result["state"]!="running":break
+                time.sleep(.01)
+            self.assertEqual(result["state"],"done")
+        data=self.request("/api/sessions/"+sid)
+        self.assertEqual(data["context"]["current_pdf"],str(pdf))
+        self.assertEqual(len(data["messages"]),4)
+        self.assertTrue(any(m.get("content")=="你好" for m in self.seen[1]))
+        self.assertTrue(any(x["id"]==sid for x in self.request("/api/sessions")["sessions"]))
+
+if __name__=="__main__": unittest.main()
