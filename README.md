@@ -1,0 +1,46 @@
+# 芯片手册抽取 Agent
+
+模型、API 地址和密钥统一保存在本目录 config.json，文件权限为 600，请勿分享或提交。修改模型时直接编辑该文件。
+
+在已配置 MinerU 和项目依赖的环境中运行：
+
+    python /root/autodl-tmp/agent/agent.py '请处理指定PDF并报告结果' --pdf /绝对路径/手册.pdf --vendor TI
+
+如需指定项目环境中的 Python，可设置 EXTRACT_PYTHON 或使用 --python。支持 TI、ST、NEXPERIA、INFINEON、GIGA、ELAN、ABOV。--pdf 和 --vendor 必须明确指定。支持查询已有结果中的封装和引脚，封装名按原始结果精确匹配。
+
+Agent 显式开启 --semantic-classify，相关调用可能产生费用。每次运行在 runs 下创建独立目录，并记录任务、工具调用、结果和日志。JSON 可读取不代表抽取内容准确。项目约定不得自行批量运行或调用付费模型验证。
+
+## 当前功能
+
+- 接受相对或绝对 PDF 路径，运行前检查文件和厂商参数。
+- 开始抽取时显示日志位置，报告摘要中的封装数和引脚数。
+- 区分 PyTorch GPU 清理提示和其他警告，详细内容见 extract.log。
+- 每次任务最多执行一次抽取，避免模型重复调用；模型返回失败时保留已生成文件和日志。
+- 摘要和警告只用于说明执行情况，并非 PDF 内容准确性验证。
+
+## 查询引脚
+
+可用自然语言列出已有抽取结果，或查询某个结果的封装和引脚；查询不重新解析 PDF，但调用 GLM 可能计费。每页最多返回 50 条，支持分页。示例：
+
+    python agent/agent.py "查询 L9177A-QFP_65 结果中封装 a 的 DIR 引脚"
+
+封装名称来自原始结果，不自动推断别名或验证正确性。
+
+## 代码结构
+
+- agent.py：命令行入口、任务与工具调度。
+- model_client.py：GLM API 调用。
+- extract_tools.py：调用现有项目抽取单个 PDF。
+- query_tools.py：查询已有结果、封装与引脚。
+- config.json：模型连接配置和密钥；请勿提交或分享。
+- runs/：运行日志和输出结果。
+
+## Agent 评测
+
+单案例评测工具与说明位于 agent/eval/README.md，可离线评分既有日志；调用新案例可能产生费用。
+
+## LangGraph 运行架构
+
+Agent 使用独立的 Python 3.11 环境 agent/.venv，LangGraph 负责模型与工具节点之间的调度；PDF 抽取默认继续使用 MinerU/.venv/bin/python。直接执行原有的 python agent/agent.py 命令时，入口会自动切换到 Agent 环境。可通过 EXTRACT_PYTHON 或 --python 指定抽取环境。GLM 配置、语义分类、运行记录及查询结果沿用原来的格式。
+
+主要新增模块 graph_runner.py 定义图状态、模型节点、工具节点及路由。模型使用仍由 model_client.py 负责。

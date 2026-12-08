@@ -1,0 +1,13 @@
+# Local credentials and runtime data
+config.json
+.env
+.env.*
+*.key
+*.pem
+.venv/
+runs/
+eval/reports/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.agent_before_langgraph.py
