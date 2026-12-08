@@ -11,3 +11,4 @@ __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
 .agent_before_langgraph.py
+sessions/

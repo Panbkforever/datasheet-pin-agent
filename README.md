@@ -51,3 +51,24 @@ Agent 显式开启 --semantic-classify，相关调用可能产生费用。每次
 Agent 使用独立的 Python 3.11 环境 agent/.venv，LangGraph 负责模型与工具节点之间的调度；PDF 抽取默认继续使用 MinerU/.venv/bin/python。直接执行原有的 python agent/agent.py 命令时，入口会自动切换到 Agent 环境。可通过 EXTRACT_PYTHON 或 --python 指定抽取环境。GLM 配置、语义分类、运行记录及查询结果沿用原来的格式。
 
 主要新增模块 graph_runner.py 定义图状态、模型节点、工具节点及路由。模型使用仍由 model_client.py 负责。
+
+## 多轮对话
+
+在项目目录加载原项目所需的环境变量，启动交互式会话：
+
+    cd /root/autodl-tmp
+    source .env
+    source MinerU/.venv/bin/activate
+    python agent/chat.py
+
+程序会显示会话 ID。可以直接输入“请提取 /root/autodl-tmp/pdf_ST/文件.pdf，厂商 ST”；模型有时需要追问。也可用明确命令设置当前文档：
+
+    /use "/root/autodl-tmp/pdf_ST/文件.pdf" ST
+
+然后输入“请提取当前文件”，或者在已有结果后追问“查询 DIR 引脚”。/status 查看当前文件、厂商、结果编号和封装；/exit 保存并退出。
+
+下次恢复同一会话：
+
+    python agent/chat.py --session 会话ID
+
+每个用户轮次会调用 GLM，抽取还启用语义分类，可能收费。仅明确提出抽取时才允许调用抽取工具；查询不应重复抽取。当前会话保存至 sessions/checkpoints.sqlite，目录和数据库限制为当前用户访问，不上传 GitHub。模型调用的上下文保留最近 10 个完整用户轮次；SQLite 检查点与日志仍会保存历史，需自行管理存储。不同会话使用不同 ID，切换 PDF 或厂商清空旧结果绑定。会话中途出错时不会自动重试，需检查日志并新建会话，以避免重复抽取。原来的单次 agent.py 接口不变。
