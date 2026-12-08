@@ -1,6 +1,13 @@
 # 芯片手册抽取 Agent
 
-模型、API 地址和密钥统一保存在本目录 config.json，文件权限为 600，请勿分享或提交。修改模型时直接编辑该文件。
+模型、API 地址和密钥统一保存在本目录 config.json，文件权限为 600，请勿分享或提交。新安装时从模板创建配置：
+
+    cp config.example.json config.json
+    chmod 600 config.json
+
+然后编辑 config.json 填写自己的 API Key。不要提交该文件。
+
+本仓库只包含 Agent 和评测代码。PDF 抽取仍依赖另行准备的 /root/autodl-tmp/extract.py、MinerU 环境及其数据；这些文件没有包含在本仓库中。现有案例中的服务器路径和运行编号需按实际环境调整。
 
 在已配置 MinerU 和项目依赖的环境中运行：
 
