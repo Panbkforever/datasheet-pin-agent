@@ -59,3 +59,33 @@ def find_package_pins(runs_dir, run_id, package, pin=None, offset=0):
             "next_offset":offset+limit if offset+limit<len(pins) else None,
             "accuracy_verified":False}
 
+
+
+
+def find_pin_in_all_packages(runs_dir, run_id, pin):
+    """Search an existing run across its recorded package names without guessing one."""
+    if not isinstance(pin, str) or not pin.strip():
+        return {"status": "error", "message": "请提供引脚编号或名称"}
+    if not isinstance(run_id, str) or not run_id or Path(run_id).name != run_id or run_id in (".", ".."):
+        return {"status": "error", "message": "无效的运行编号"}
+    root = runs_dir.resolve()
+    result = (root / run_id / "output" / "pin_package_extract.json").resolve()
+    if root not in result.parents:
+        return {"status": "error", "message": "结果路径不在运行目录内"}
+    try:
+        data = json.loads(result.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"status": "error", "message": "结果不存在或 JSON 无法读取"}
+    if not isinstance(data, list):
+        return {"status": "error", "message": "结果格式不是预期的列表"}
+    packages = list(dict.fromkeys(x["pkg"] for x in data if isinstance(x, dict) and isinstance(x.get("pkg"), str) and x["pkg"].strip()))
+    matches = []
+    for package in packages:
+        found = find_package_pins(runs_dir, run_id, package, pin)
+        if found.get("status") != "ok":
+            return {"status": "error", "message": "查询封装时失败", "detail": found}
+        if found.get("total"):
+            matches.append({"package": package, "pins": found["pins"], "total": found["total"], "next_offset": found["next_offset"]})
+    return {"status": "ok" if matches else "not_found", "run_id": run_id, "pin_filter": pin,
+            "matches": matches, "package_count": len(matches), "accuracy_verified": False,
+            "message": "多个封装包含该引脚，应分别列出或询问用户" if len(matches) > 1 else ""}

@@ -30,6 +30,8 @@ class WebTest(unittest.TestCase):
         self.original_make_graph = web.make_graph
         self.seen = []
         def model(messages, *args):
+            if args[-1] == []:
+                return {"choices":[{"message":{"role":"assistant","content":'{"intent":"unknown","pin":null,"package":null}'}}]}
             self.seen.append(messages)
             return {"choices":[{"message":{"role":"assistant","content":"模拟回答"}}]}
         def graph(saver, conf, run_dir, python):

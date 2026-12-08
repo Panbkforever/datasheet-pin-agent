@@ -4,7 +4,10 @@ import urllib.error
 import urllib.request
 
 def glm_request(messages, model, key, base_url, tools):
-    body = json.dumps({"model": model, "messages": messages, "tools": tools}, ensure_ascii=False).encode()
+    payload = {"model": model, "messages": messages}
+    if tools:
+        payload["tools"] = tools
+    body = json.dumps(payload, ensure_ascii=False).encode()
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body,
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     try:

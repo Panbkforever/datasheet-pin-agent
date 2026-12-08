@@ -52,7 +52,8 @@ def apply_turn(graph,config,text,trace,model):
     record(trace,"start",model=model,request=text,thread_id=config["configurable"]["thread_id"])
     try:
         result=graph.invoke({"messages":messages,"latest_user":text,"steps":0,
-                             "last_message":{},"extraction_result":None,"answer":""},config)
+                             "last_message":{},"extraction_result":None,"answer":"", "task_intent":{},
+                             "tool_results":[], "tool_check":{}},config)
     except Exception as exc:
         record(trace,"error",message=type(exc).__name__)
         raise

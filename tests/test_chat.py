@@ -7,14 +7,23 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from langgraph.checkpoint.sqlite import SqliteSaver
-from chat import apply_turn, make_graph, set_document, status
-from chat_graph import extraction_requested, recent_messages
+from chat import apply_turn, make_graph as original_make_graph, set_document, status
+from chat_graph import extraction_requested, recent_messages, parse_task_intent, inspect_tool_results
+from query_tools import find_pin_in_all_packages
 
 def tool(name,args):
     return {"choices":[{"message":{"role":"assistant","content":None,"tool_calls":[
         {"id":"1","type":"function","function":{"name":name,"arguments":json.dumps(args)}}]}}]}
 def final(text):
     return {"choices":[{"message":{"role":"assistant","content":text}}]}
+
+def make_graph(saver, conf, run_dir, python, model_call=None, extract=None):
+    # Existing tests exercise the execution model, with classification stubbed separately.
+    def model(messages, *args):
+        if args[-1] == []:
+            return final('{"intent":"unknown","pin":null,"package":null}')
+        return model_call(messages, *args)
+    return original_make_graph(saver, conf, run_dir, python, model if model_call else None, extract)
 
 class ChatTest(unittest.TestCase):
     def test_restore_switch_and_session_isolation(self):
@@ -80,6 +89,83 @@ class ChatTest(unittest.TestCase):
                     query.assert_not_called()
                 events=[json.loads(x) for x in (p/"events.jsonl").read_text().splitlines()]
                 self.assertEqual(next(x["result"]["status"] for x in events if x["event"]=="tool_result"),"error")
+
+    def test_intent_validation_and_tool_result_checks(self):
+        self.assertEqual(parse_task_intent(final('{"intent":"query_pin","pin":"B1","package":null}'))["pin"], "B1")
+        self.assertEqual(parse_task_intent(final('{"intent":"invented"}'))["intent"], "unknown")
+        self.assertEqual(parse_task_intent(final('not JSON'))["intent"], "unknown")
+        check=inspect_tool_results([{"tool":"find_package_pins","result":{"status":"ok","total":0,"pins":[]}},
+                                    {"tool":"extract_single_pdf","result":{"status":"error","message":"failed"}}])
+        self.assertTrue(check["has_error"])
+        self.assertTrue(check["has_not_found"])
+
+    def test_multi_package_pin_query(self):
+        with tempfile.TemporaryDirectory() as d:
+            runs=Path(d);out=runs/"run1"/"output";out.mkdir(parents=True)
+            data=[{"pkg": name,"group_list":[{"group":"pins","pin_list":[{"pin_no":"B1","pin_name":name}]}]} for name in ("PKG1","PKG2")]
+            (out/"pin_package_extract.json").write_text(json.dumps(data))
+            result=find_pin_in_all_packages(runs,"run1","B1")
+            self.assertEqual(result["package_count"],2)
+            self.assertEqual({x["package"] for x in result["matches"]},{"PKG1","PKG2"})
+            self.assertEqual(find_pin_in_all_packages(runs,"run1","C7")["status"],"not_found")
+            self.assertEqual(find_pin_in_all_packages(runs,"../run1","B1")["status"],"error")
+
+    def test_missing_result_preflight_avoids_tool_calls(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);pdf=p/"a.pdf";pdf.write_bytes(b"%PDF")
+            conf={"model":"mock","api_key":"mock","base_url":"mock"}
+            cfg={"configurable":{"thread_id":"t"},"recursion_limit":32}
+            calls=[]
+            def model(messages,*args):
+                calls.append(args[-1])
+                return final('{"intent":"query_pin","pin":"B1","package":null}')
+            with SqliteSaver.from_conn_string(str(p/"db")) as saver:
+                g=original_make_graph(saver,conf,p,"python",model,lambda *a:self.fail("must not extract"))
+                set_document(g,cfg,str(pdf),"ST")
+                result=apply_turn(g,cfg,"查询 B1 引脚",p/"events.jsonl","mock")
+                self.assertIn("没有关联的抽取结果",result["answer"])
+                self.assertEqual(len(calls),1)
+                self.assertEqual(result["task_intent"]["pin"],"B1")
+
+    def test_failed_classification_falls_back_and_does_not_authorize_extract(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);pdf=p/"a.pdf";pdf.write_bytes(b"%PDF")
+            conf={"model":"mock","api_key":"mock","base_url":"mock"}
+            cfg={"configurable":{"thread_id":"t"},"recursion_limit":32}
+            responses=iter([tool("extract_single_pdf",{"pdf_path":str(pdf),"vendor":"ST"}),final("未运行")])
+            def model(messages,*args):
+                if args[-1] == []: return final("not json")
+                return next(responses)
+            invoked=[]
+            with SqliteSaver.from_conn_string(str(p/"db")) as saver:
+                g=original_make_graph(saver,conf,p,"python",model,lambda *a:invoked.append(1))
+                set_document(g,cfg,str(pdf),"ST")
+                result=apply_turn(g,cfg,"只查 B1",p/"events.jsonl","mock")
+                self.assertEqual(result["task_intent"]["intent"],"unknown")
+                self.assertEqual(invoked,[])
+                self.assertTrue(result["tool_check"]["has_error"])
+
+    def test_unspecified_package_queries_all_matches(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);pdf=p/"a.pdf";pdf.write_bytes(b"%PDF")
+            conf={"model":"mock","api_key":"mock","base_url":"mock"}
+            cfg={"configurable":{"thread_id":"t"},"recursion_limit":32}
+            replies=iter([tool("find_package_pins",{"run_id":"run1","package":"PKG1","pin":"B1"}),final("有两个封装")])
+            def model(messages,*args):
+                if args[-1] == []:
+                    return final('{"intent":"query_pin","pin":"B1","package":null}')
+                return next(replies)
+            both={"status":"ok","matches":[{"package":"PKG1"},{"package":"PKG2"}],"package_count":2,"accuracy_verified":False}
+            with SqliteSaver.from_conn_string(str(p/"db")) as saver:
+                g=original_make_graph(saver,conf,p,"python",model,lambda *a:self.fail("must not extract"))
+                set_document(g,cfg,str(pdf),"ST")
+                g.update_state(cfg,{"last_run_id":"run1"},as_node="model")
+                with patch("chat_graph.find_pin_in_all_packages",return_value=both.copy()) as across, patch("chat_graph.find_package_pins") as single:
+                    result=apply_turn(g,cfg,"B1 引脚信息",p/"events.jsonl","mock")
+                    across.assert_called_once();single.assert_not_called()
+                self.assertEqual(result["tool_results"][0]["result"]["package_count"],2)
+                self.assertEqual(result["tool_results"][0]["result"]["scope"],"all_packages")
 
     def test_history_preserves_full_tool_turn(self):
         messages=[]
