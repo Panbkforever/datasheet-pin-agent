@@ -78,4 +78,30 @@ class WebTest(unittest.TestCase):
         self.assertTrue(any(m.get("content")=="你好" for m in self.seen[1]))
         self.assertTrue(any(x["id"]==sid for x in self.request("/api/sessions")["sessions"]))
 
+
+    def test_rename_and_delete_sessions(self):
+        first=self.request("/api/sessions",{})["id"]
+        second=self.request("/api/sessions",{})["id"]
+        self.assertEqual(self.request("/api/sessions/"+first+"/rename",{"title":"  芯片测试  "})["title"],"芯片测试")
+        self.assertEqual(self.request("/api/sessions/"+first)["title"],"芯片测试")
+        self.assertEqual(next(x for x in self.request("/api/sessions")["sessions"] if x["id"]==first)["title"],"芯片测试")
+        self.assertEqual(self.request("/api/sessions/"+second)["title"],"新会话")
+        for invalid in ("", "  ", "x"*81, "标题\n换行"):
+            with self.assertRaises(HTTPError):
+                self.request("/api/sessions/"+first+"/rename",{"title":invalid})
+        lock=web.lock_session(first)
+        try:
+            with self.assertRaises(HTTPError):
+                self.request("/api/sessions/"+first+"/delete",{})
+            self.assertEqual(self.request("/api/sessions/"+first)["title"],"芯片测试")
+        finally:
+            lock.close()
+        self.assertTrue(self.request("/api/sessions/"+first+"/delete",{})["deleted"])
+        with self.assertRaises(HTTPError):
+            self.request("/api/sessions/"+first)
+        self.assertEqual(self.request("/api/sessions/"+second)["title"],"新会话")
+        self.assertNotIn(first,[x["id"] for x in self.request("/api/sessions")["sessions"]])
+        with self.assertRaises(HTTPError):
+            self.request("/api/sessions/"+first+"/rename",{"title":"不存在"})
+
 if __name__=="__main__": unittest.main()

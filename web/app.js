@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const app = {token:"", session:null, busy:false, job:null, vendors:[]};
+const app = {token:"", session:null, busy:false, job:null, vendors:[], renameTarget:null, deleteTarget:null};
 let toastTimer;
 
 async function api(path, options={}) {
@@ -19,10 +19,18 @@ function setBusy(value) {
   app.busy=value; $("thinking").hidden=!value;
   $("sendButton").disabled=value; $("messageInput").disabled=value;
   $("newChat").disabled=value; $("openDocument").disabled=value; $("changeDocument").disabled=value;
-  document.querySelectorAll(".session-item,.suggestion").forEach((el)=>el.disabled=value);
+  document.querySelectorAll(".session-item,.session-action,.suggestion").forEach((el)=>el.disabled=value);
 }
 function icon() {
   const span=document.createElement("span"); span.textContent="▤"; span.setAttribute("aria-hidden","true"); return span;
+}
+function actionIcon(kind) {
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("fill","none");svg.setAttribute("aria-hidden","true");
+  const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+  path.setAttribute("d",kind==="rename" ? "M4 20l4-.8L19 8.2a2.1 2.1 0 0 0-3-3L5 16.2 4 20ZM14.5 6.7l2.8 2.8" : "M4 7h16M9 7V4h6v3m3 0-1 12H7L6 7m4 3v6m4-6v6");
+  path.setAttribute("stroke","currentColor");path.setAttribute("stroke-width","1.7");
+  path.setAttribute("stroke-linecap","round");path.setAttribute("stroke-linejoin","round");svg.append(path);return svg;
 }
 async function refreshSessions() {
   const data=await api("/api/sessions");
@@ -32,10 +40,19 @@ async function refreshSessions() {
     const empty=document.createElement("div");empty.className="empty-sessions";empty.textContent="还没有会话，开始一次对话吧。";list.append(empty);return;
   }
   data.sessions.forEach((s)=>{
+    const row=document.createElement("div");row.className="session-row";
     const button=document.createElement("button");button.className="session-item"+(app.session===s.id?" active":"");
     button.disabled=app.busy; button.append(icon());
     const name=document.createElement("span");name.textContent=s.title;button.append(name);
-    button.title=s.title;button.addEventListener("click",()=>loadSession(s.id));list.append(button);
+    button.title=s.title;button.addEventListener("click",()=>loadSession(s.id));row.append(button);
+    const actions=document.createElement("div");actions.className="session-actions";
+    const rename=document.createElement("button");rename.className="session-action";rename.type="button";
+    rename.title="重命名";rename.setAttribute("aria-label","重命名会话 "+s.title);rename.append(actionIcon("rename"));rename.disabled=app.busy;
+    rename.addEventListener("click",()=>openRename(s));
+    const remove=document.createElement("button");remove.className="session-action session-delete";remove.type="button";
+    remove.title="删除";remove.setAttribute("aria-label","删除会话 "+s.title);remove.append(actionIcon("delete"));remove.disabled=app.busy;
+    remove.addEventListener("click",()=>openDelete(s));
+    actions.append(rename,remove);row.append(actions);list.append(row);
   });
 }
 function setContext(ctx={}) {
@@ -60,7 +77,8 @@ async function loadSession(id) {
     const target=$("messages");target.replaceChildren();
     data.messages.forEach((m)=>addMessage(m.role,m.content));
     $("welcome").hidden=data.messages.length>0;
-    $("headerTitle").textContent=data.messages.find((m)=>m.role==="user")?.content.slice(0,28) || "新会话";
+    $("headerTitle").textContent=data.title;
+    $("headerTitle").title=data.title;
     setContext(data.context);$("sidebar").classList.remove("open");
     const active=await api("/api/jobs?session_id="+encodeURIComponent(id));
     if (active.job) {
@@ -117,6 +135,40 @@ async function openDocument() {
     $("documentDialog").showModal();
   }catch(e){toast(e.message);}
 }
+function openRename(session) {
+  app.renameTarget=session; $("renameError").hidden=true; $("sessionName").value=session.title;
+  $("renameDialog").showModal(); $("sessionName").focus(); $("sessionName").select();
+}
+function openDelete(session) {
+  app.deleteTarget=session; $("deleteError").hidden=true;
+  $("deleteDescription").textContent="确定删除“"+session.title+"”吗？";
+  $("deleteDialog").showModal();
+}
+document.querySelectorAll("[data-close]").forEach((button)=>button.addEventListener("click",()=>$(button.dataset.close).close()));
+$("renameForm").addEventListener("submit",async(e)=>{
+  e.preventDefault();
+  const title=$("sessionName").value.trim(); if(!title){$("renameError").textContent="请输入会话名称。";$("renameError").hidden=false;return;}
+  const target=app.renameTarget; $("renameSave").disabled=true;
+  try{
+    const data=await api("/api/sessions/"+encodeURIComponent(target.id)+"/rename",{method:"POST",body:JSON.stringify({title})});
+    if(app.session===target.id){$("headerTitle").textContent=data.title;$("headerTitle").title=data.title;}
+    $("renameDialog").close();await refreshSessions();toast("会话名称已更新。");
+  }catch(err){$("renameError").textContent=err.message;$("renameError").hidden=false;}
+  finally{$("renameSave").disabled=false;}
+});
+$("deleteConfirm").addEventListener("click",async()=>{
+  const target=app.deleteTarget; $("deleteConfirm").disabled=true;
+  try{
+    await api("/api/sessions/"+encodeURIComponent(target.id)+"/delete",{method:"POST",body:"{}"});
+    $("deleteDialog").close();
+    if(app.session===target.id){
+      app.session=null; $("messages").replaceChildren(); $("welcome").hidden=false;
+      $("headerTitle").textContent="新会话";$("headerTitle").title="";setContext({});
+    }
+    await refreshSessions();toast("会话已删除，抽取结果和日志仍然保留。");
+  }catch(err){$("deleteError").textContent=err.message;$("deleteError").hidden=false;}
+  finally{$("deleteConfirm").disabled=false;}
+});
 $("newChat").addEventListener("click",()=>newSession().catch((e)=>toast(e.message)));
 $("toggleSidebar").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
 $("openDocument").addEventListener("click",openDocument);
@@ -132,7 +184,7 @@ $("saveDocument").addEventListener("click",async()=>{
   $("saveDocument").disabled=true;
   try {
     const data=await api("/api/sessions/"+encodeURIComponent(app.session)+"/document",{method:"POST",body:JSON.stringify({path,vendor})});
-    setContext(data.context);$("documentDialog").close();await refreshSessions();toast("已选择文档，现在可以开始对话。");
+    setContext(data.context);$("documentDialog").close();await loadSession(app.session);toast("已选择文档，现在可以开始对话。");
   } catch(e){$("modalError").textContent=e.message;$("modalError").hidden=false;}
   finally{$("saveDocument").disabled=false;}
 });

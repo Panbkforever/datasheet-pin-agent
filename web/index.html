@@ -82,6 +82,23 @@
       <div class="modal-actions"><button value="cancel" class="cancel-button">取消</button><button type="button" class="primary-button" id="saveDocument">确认选择</button></div>
     </form>
   </dialog>
+  <dialog id="renameDialog">
+    <form id="renameForm" class="modal">
+      <div class="modal-head"><div><span class="modal-kicker">会话管理</span><h2>重命名会话</h2><p>为这次对话取一个容易识别的名称。</p></div><button type="button" class="icon-button close-button" data-close="renameDialog" aria-label="关闭">✕</button></div>
+      <label for="sessionName">会话名称</label>
+      <input id="sessionName" type="text" maxlength="80" autocomplete="off" required>
+      <p class="modal-error" id="renameError" hidden></p>
+      <div class="modal-actions"><button type="button" class="cancel-button" data-close="renameDialog">取消</button><button type="submit" class="primary-button" id="renameSave">保存名称</button></div>
+    </form>
+  </dialog>
+  <dialog id="deleteDialog">
+    <div class="modal">
+      <div class="modal-head"><div><span class="modal-kicker">会话管理</span><h2>删除会话？</h2><p id="deleteDescription"></p></div><button type="button" class="icon-button close-button" data-close="deleteDialog" aria-label="关闭">✕</button></div>
+      <div class="modal-note">会话对话和上下文将被删除且无法恢复。已有的抽取结果和运行日志会保留。</div>
+      <p class="modal-error" id="deleteError" hidden></p>
+      <div class="modal-actions"><button type="button" class="cancel-button" data-close="deleteDialog">取消</button><button type="button" class="danger-button" id="deleteConfirm">删除会话</button></div>
+    </div>
+  </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
 </body>
 </html>

@@ -40,6 +40,8 @@ def setup_db():
     os.chmod(SESSIONS, 0o700)
     with SqliteSaver.from_conn_string(str(DB)) as saver:
         saver.setup()
+    with sqlite3.connect(str(DB)) as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS web_session_titles (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL)")
     os.chmod(DB, 0o600)
 
 
@@ -77,7 +79,12 @@ def snapshot(sid):
             content = item.get("content")
             if role in ("user", "assistant") and isinstance(content, str) and content.strip():
                 messages.append({"role": role, "content": content})
-        return {"id": sid, "messages": messages, "interrupted": bool(snap.next),
+        with sqlite3.connect(str(DB)) as connection:
+            custom = connection.execute("SELECT title FROM web_session_titles WHERE thread_id = ?", (sid,)).fetchone()
+        first = next((m["content"] for m in messages if m["role"] == "user"), "")
+        doc = state.get("current_pdf")
+        title = custom[0] if custom else first[:36] or (Path(doc).name if doc else "新会话")
+        return {"id": sid, "title": title, "messages": messages, "interrupted": bool(snap.next),
                 "context": {k: state.get(k) for k in ("current_pdf", "vendor", "last_run_id", "selected_package")}}
 
 
@@ -88,9 +95,6 @@ def list_sessions():
     for sid, _ in rows:
         try:
             data = snapshot(sid)
-            first = next((m["content"] for m in data["messages"] if m["role"] == "user"), "")
-            doc = data["context"]["current_pdf"]
-            data["title"] = first[:36] or (Path(doc).name if doc else "新会话")
             data.pop("messages")
             result.append(data)
         except (KeyError, ValueError, OSError):
@@ -106,6 +110,37 @@ def create_session():
         graph.update_state(config, {"messages": [], "current_pdf": None, "vendor": None,
                                     "last_run_id": None, "selected_package": None}, as_node="model")
     return sid
+
+
+
+def rename_session(sid, title):
+    session_config(sid)
+    if not isinstance(title, str):
+        raise ValueError("请输入会话名称")
+    title = title.strip()
+    if not title or len(title) > 80 or any(ord(ch) < 32 for ch in title):
+        raise ValueError("会话名称须为 1 至 80 个字符，且不能包含换行")
+    lock = lock_session(sid)
+    try:
+        snapshot(sid)
+        with sqlite3.connect(str(DB)) as connection:
+            connection.execute("INSERT INTO web_session_titles(thread_id,title) VALUES (?,?) ON CONFLICT(thread_id) DO UPDATE SET title=excluded.title", (sid, title))
+        return title
+    finally:
+        lock.close()
+
+
+def delete_session(sid):
+    session_config(sid)
+    lock = lock_session(sid)
+    try:
+        snapshot(sid)
+        with SqliteSaver.from_conn_string(str(DB)) as saver:
+            saver.delete_thread(sid)
+        with sqlite3.connect(str(DB)) as connection:
+            connection.execute("DELETE FROM web_session_titles WHERE thread_id = ?", (sid,))
+    finally:
+        lock.close()
 
 
 def use_document(sid, path, vendor):
@@ -243,11 +278,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/sessions":
                 sid = create_session()
                 return self.response(201, {"id": sid})
-            match = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{1,80})/(document|messages)", path)
+            match = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{1,80})/(document|messages|rename|delete)", path)
             if match:
                 sid, action = match.groups()
                 if action == "document":
                     return self.response(200, {"context": use_document(sid, data.get("path"), data.get("vendor"))})
+                if action == "rename":
+                    return self.response(200, {"title": rename_session(sid, data.get("title"))})
+                if action == "delete":
+                    delete_session(sid)
+                    return self.response(200, {"deleted": True})
                 return self.response(202, {"job_id": start_job(sid, data.get("text"))})
             return self.response(404, {"error": "未找到"})
         except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:

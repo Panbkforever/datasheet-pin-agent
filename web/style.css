@@ -10,3 +10,14 @@
   .contextbar { margin-top: 14px; }
   .composer-wrap { padding-bottom: 10px; }
 }
+
+.session-row{display:flex;align-items:center;gap:2px;min-width:0}
+.session-row .session-item{flex:1;min-width:0;width:auto}
+.session-actions{display:flex;align-items:center;gap:1px;flex-shrink:0}
+.session-action{width:25px;height:28px;border:0;border-radius:7px;background:transparent;color:#9aa9bc;font-size:16px;line-height:1}
+.session-action:hover,.session-action:focus-visible{background:#e6edfa;color:#3262d2}
+.session-delete:hover,.session-delete:focus-visible{background:#fff0f0;color:#cc4e5c}
+.modal-actions .danger-button{background:#c93f4f;color:#fff;border:1px solid #c93f4f}
+.modal-actions .danger-button:hover{background:#ae3040}
+
+.session-action svg{width:15px;height:15px;display:block;margin:auto}
