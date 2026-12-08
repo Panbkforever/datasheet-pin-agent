@@ -57,6 +57,20 @@ class WebTest(unittest.TestCase):
             headers["Content-Type"]="application/json";body=json.dumps(data).encode()
         with urlopen(Request(self.base+path,data=body,headers=headers),timeout=5) as r:
             return json.load(r)
+    def test_progress_and_extraction_warnings_are_distinct(self):
+        items = [
+            {"role":"user", "content":"抽取"},
+            {"role":"assistant", "content":"开始抽取", "tool_calls":[{"id":"x", "function":{"name":"extract_single_pdf"}}]},
+            {"role":"tool", "tool_call_id":"x", "content":json.dumps({"warnings":[{"message":"GPU 清理警告"}]})},
+            {"role":"assistant", "content":"完成"},
+            {"role":"user", "content":"后续查询"},
+            {"role":"assistant", "content":"查询结果"},
+        ]
+        shown = web.display_messages(items)
+        self.assertEqual([m.get("kind") for m in shown], [None, "progress", "warning", "answer", None, "answer"])
+        self.assertEqual(shown[2]["content"], "GPU 清理警告")
+        self.assertEqual(web.display_messages([{"role":"tool", "tool_call_id":"unknown", "content":"not json"}]), [])
+
     def test_session_and_multi_turn(self):
         with self.assertRaises(HTTPError):
             self.request("/api/sessions",auth=False)

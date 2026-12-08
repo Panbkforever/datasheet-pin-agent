@@ -62,20 +62,64 @@ function setContext(ctx={}) {
   $("vendorBadge").hidden=!ctx.vendor;$("vendorBadge").textContent=ctx.vendor || "";
   $("changeDocument").textContent=path ? "更换" : "选择文档";
 }
-function addMessage(role, text) {
-  const row=document.createElement("div");row.className="message "+role;
+// Build a small, safe Markdown subset with DOM nodes; never execute model-provided HTML.
+function inlineMarkdown(parent, text) {
+  const pattern=/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+  let last=0, match;
+  while((match=pattern.exec(text))) {
+    parent.append(document.createTextNode(text.slice(last,match.index)));
+    const strong=match[0].startsWith("**");
+    const node=document.createElement(strong?"strong":"code");
+    node.textContent=match[0].slice(strong?2:1,strong?-2:-1);parent.append(node);
+    last=pattern.lastIndex;
+  }
+  parent.append(document.createTextNode(text.slice(last)));
+}
+function renderMarkdown(container, text) {
+  const lines=text.replace(/\r\n?/g,"\n").split("\n");
+  const cells=(line)=>line.trim().replace(/^\||\|$/g,"").split("|").map((x)=>x.trim());
+  const isSeparator=(line)=>/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{0,}:?\s*\|?\s*$/.test(line);
+  let i=0;
+  while(i<lines.length) {
+    const line=lines[i];
+    if(!line.trim()){i++;continue;}
+    if(line.includes("|") && i+1<lines.length && isSeparator(lines[i+1])) {
+      const wrap=document.createElement("div");wrap.className="table-wrap";
+      const table=document.createElement("table"),head=document.createElement("thead"),tr=document.createElement("tr");
+      cells(line).forEach((value)=>{const th=document.createElement("th");inlineMarkdown(th,value);tr.append(th);});
+      head.append(tr);table.append(head);i+=2;
+      const body=document.createElement("tbody");
+      while(i<lines.length && lines[i].trim() && lines[i].includes("|")) {
+        const row=document.createElement("tr");cells(lines[i]).forEach((value)=>{const td=document.createElement("td");inlineMarkdown(td,value);row.append(td);});
+        body.append(row);i++;
+      }
+      table.append(body);wrap.append(table);container.append(wrap);continue;
+    }
+    const heading=line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
+    if(heading){const h=document.createElement("h"+Math.min(heading[1].length+2,6));inlineMarkdown(h,heading[2]);container.append(h);i++;continue;}
+    if(/^\s*[-*]\s+/.test(line)) {
+      const list=document.createElement("ul");
+      while(i<lines.length && /^\s*[-*]\s+/.test(lines[i])) {const li=document.createElement("li");inlineMarkdown(li,lines[i].replace(/^\s*[-*]\s+/,""));list.append(li);i++;}
+      container.append(list);continue;
+    }
+    const p=document.createElement("p");inlineMarkdown(p,line);container.append(p);i++;
+  }
+}
+function addMessage(role, text, kind) {
+  const row=document.createElement("div");row.className="message "+role+(kind?" message-"+kind:"");
   const avatar=document.createElement("div");avatar.className="avatar "+(role==="user"?"user-avatar":"agent-avatar");
-  avatar.textContent=role==="user"?"我":"✦";
+  avatar.textContent=role==="user"?"我":kind==="warning"?"!":"✦";
   const body=document.createElement("div");body.className="message-body";
-  const label=document.createElement("div");label.className="message-label";label.textContent=role==="user"?"你":"芯片手册助手";
-  const content=document.createElement("div");content.className="message-text";content.textContent=text;
+  const label=document.createElement("div");label.className="message-label";label.textContent=role==="user"?"你":kind==="progress"?"处理过程":kind==="warning"?"运行警告":"芯片手册助手";
+  const content=document.createElement("div");content.className="message-text";
+  if(role==="assistant" && kind!=="warning")renderMarkdown(content,text);else content.textContent=text;
   body.append(label,content);row.append(avatar,body);$("messages").append(row);
 }
 async function loadSession(id) {
   try {
     app.session=id;const data=await api("/api/sessions/"+encodeURIComponent(id));
     const target=$("messages");target.replaceChildren();
-    data.messages.forEach((m)=>addMessage(m.role,m.content));
+    data.messages.forEach((m)=>addMessage(m.role,m.content,m.kind));
     $("welcome").hidden=data.messages.length>0;
     $("headerTitle").textContent=data.title;
     $("headerTitle").title=data.title;

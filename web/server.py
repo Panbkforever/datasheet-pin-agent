@@ -65,6 +65,37 @@ def probe(saver):
     return graph_for(saver, HOME / "runs" / "unused")
 
 
+def display_messages(items):
+    """Expose progress and extraction warnings without changing stored conversation state."""
+    messages = []
+    extraction_calls = set()
+    for item in items:
+        role = item.get("role")
+        content = item.get("content")
+        if role == "assistant":
+            calls = item.get("tool_calls") or []
+            for call in calls:
+                if call.get("function", {}).get("name") == "extract_single_pdf":
+                    extraction_calls.add(call.get("id"))
+            if isinstance(content, str) and content.strip():
+                messages.append({"role": role, "content": content, "kind": "progress" if calls else "answer"})
+        elif role == "user" and isinstance(content, str) and content.strip():
+            messages.append({"role": role, "content": content})
+        elif role == "tool" and item.get("tool_call_id") in extraction_calls:
+            try:
+                result = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            warnings = result.get("warnings", []) if isinstance(result, dict) else []
+            if not isinstance(warnings, list):
+                continue
+            for warning in warnings:
+                message = warning.get("message") if isinstance(warning, dict) else None
+                if isinstance(message, str) and message.strip():
+                    messages.append({"role": "assistant", "kind": "warning", "content": message[:500]})
+    return messages
+
+
 def snapshot(sid):
     config = session_config(sid)
     with SqliteSaver.from_conn_string(str(DB)) as saver:
@@ -73,12 +104,7 @@ def snapshot(sid):
         if not snap.values:
             raise KeyError("会话不存在")
         state = snap.values
-        messages = []
-        for item in state.get("messages", []):
-            role = item.get("role")
-            content = item.get("content")
-            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-                messages.append({"role": role, "content": content})
+        messages = display_messages(state.get("messages", []))
         with sqlite3.connect(str(DB)) as connection:
             custom = connection.execute("SELECT title FROM web_session_titles WHERE thread_id = ?", (sid,)).fetchone()
         first = next((m["content"] for m in messages if m["role"] == "user"), "")
