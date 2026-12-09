@@ -18,6 +18,7 @@ if __name__ == "__main__" and agent_python.is_file() and Path(sys.executable).re
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from agent import ROOT, record
+from trace_utils import trace_context, span
 from chat_graph import build_chat_graph, context_from_input, recent_messages
 
 
@@ -49,15 +50,18 @@ def apply_turn(graph,config,text,trace,model):
         raise RuntimeError("上次执行中断，当前会话不自动重试，避免重复抽取；请检查运行日志并新建会话。")
     prev=snapshot.values or {}
     messages=recent_messages([*prev.get("messages",[]),{"role":"user","content":text}])
-    record(trace,"start",model=model,request=text,thread_id=config["configurable"]["thread_id"])
-    try:
-        result=graph.invoke({"messages":messages,"latest_user":text,"steps":0,
-                             "last_message":{},"extraction_result":None,"answer":"", "task_intent":{},
-                             "tool_results":[], "tool_check":{}},config)
-    except Exception as exc:
-        record(trace,"error",message=type(exc).__name__)
-        raise
-    return result
+    session_id=config["configurable"]["thread_id"]
+    with trace_context(uuid.uuid4().hex, session_id, trace.parent.name):
+        with span(record, trace, "agent_turn"):
+            record(trace,"start",model=model,request=text,thread_id=session_id,trace_schema_version=1)
+            try:
+                result=graph.invoke({"messages":messages,"latest_user":text,"steps":0,
+                                     "last_message":{},"extraction_result":None,"answer":"", "task_intent":{},
+                                     "tool_results":[], "tool_check":{}},config)
+            except Exception as exc:
+                record(trace,"error",message=type(exc).__name__)
+                raise
+            return result
 
 
 def set_document(graph,config,path,vendor):

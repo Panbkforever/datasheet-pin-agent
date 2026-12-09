@@ -29,3 +29,50 @@ cases.jsonl 包含五个起始案例：单文件 ST 抽取、结果列表、DIR 
 ## 局限
 
 自动规则只检查运行是否结束、工具和参数是否匹配、工具返回值；最终自然语言表达和抽取事实准确性需要人工审核。案例是起始样本，不代表统计上可靠的准确率。记录可能包含文件路径和任务内容，不要包含或分享 API 密钥。
+
+## EvalScope 多轮 Agent 评测（独立入口）
+
+`langgraph_eval.py` 使用 EvalScope 的自定义基准和评分接口，驱动与网页相同的 LangGraph 图。不要将旧 `agent.py` 单轮案例的结果与本入口混称。
+
+首次安装到独立环境（不修改 Agent 运行环境）：
+
+```bash
+cd /root/autodl-tmp/agent
+.venv/bin/python -m venv eval/.venv
+eval/.venv/bin/pip install -r eval/requirements.txt
+```
+
+默认运行模拟模型，调用实际图和合成引脚数据，不产生模型费用、不抽取 PDF：
+
+```bash
+cd /root/autodl-tmp/agent
+eval/.venv/bin/python eval/langgraph_eval.py
+```
+
+评测单个案例（模拟模式）：
+
+```bash
+eval/.venv/bin/python eval/langgraph_eval.py --case multi_turn
+```
+
+如要实际使用 `config.json` 中配置的 GLM，可明确运行一条案例：
+
+```bash
+eval/.venv/bin/python eval/langgraph_eval.py --live --case multi_turn
+```
+
+`--live` 会调用真实模型并可能收费，必须指定单案例；测试仍使用合成封装和引脚，不执行真实 PDF 抽取。EvalScope 配置中的 `mock_llm` 只是框架运行的占位模型；实际 Agent 根据 `--live` 选择真实 GLM 或模拟实现，不能把模拟通过率当成 GLM 的能力。案例位于 `cases_v2.jsonl`，报告和本次隔离运行 Trace 写入 `eval/reports/`，不修改网页会话或原有结果。
+
+每个案例使用独立 SQLite 和合成结果；规则检查 Trace 完整性、意图、实际执行工具、参数、跨封装查询结果。通过只表示这些自动流程断言通过，最终回答和 PDF 事实准确性仍需人工复核。模型服务或评测执行错误应单独调查，不应被当成回答质量的正常评分。
+
+### Trace 格式
+
+网页每轮使用 `runs/<run_id>/events.jsonl`；新版记录 `trace_id`、`session_id`、`run_id`、`span_id`、`parent_span_id`、步骤开始/结束、耗时及状态。每次模型调用的实际 usage 在 `model_usage` 事件中记录，接口未返回时为 null。`tool_call` 是模型请求；`tool_execution` 是程序真正执行的工具和参数，两者通过 `tool_call_id` 关联。旧日志没有新增字段，不能用旧数据推算不存在的耗时或 token。失败和异常会保留类型；日志不应记录密钥。该 JSONL 是本项目的轻量 Trace，不是 OpenTelemetry 导出格式，EvalScope 的原生 Agent Trace 展示尚未接入。
+
+若希望评测真实文档的**已有抽取结果**，可复制修改 `real_case.example.jsonl`，设置 `setup=existing_result`、PDF 绝对路径、厂商和 `run_id`，然后显式指定：
+
+```bash
+eval/.venv/bin/python eval/langgraph_eval.py --live --cases-file eval/real_case.example.jsonl --case real_b1
+```
+
+该模式仍不重新执行 PDF 抽取；程序会检查 PDF 名称和厂商是否与运行摘要一致，并在单独数据库中运行会话。历史结果可能本身有误，查询到的结果不可自动作为 PDF 金标准。示例依赖对应机器上的文件和历史运行，缺失时需修改案例。自定义文件中的 `id` 必须唯一，且仅使用字母、数字、下划线和横线。

@@ -12,3 +12,11 @@ __pycache__/
 .ipynb_checkpoints/
 .agent_before_langgraph.py
 sessions/
+
+eval/.venv/
+eval/install.log
+eval/.wheelhouse/
+eval/install2.log
+eval/.wheels/
+eval/install3.log
+eval/smoke.log

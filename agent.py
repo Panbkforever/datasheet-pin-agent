@@ -11,6 +11,7 @@ import uuid
 from extract_tools import ROOT, VENDORS, extract_single_pdf
 from query_tools import list_extractions, find_package_pins
 from model_client import glm_request
+from trace_utils import fields as trace_fields
 
 if __name__ == "__main__":
     agent_python = Path(__file__).parent / ".venv" / "bin" / "python"
@@ -47,7 +48,7 @@ TOOLS.extend([
 def record(path, event, **data):
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                            "event": event, **data}, ensure_ascii=False) + "\n")
+                            "event": event, **trace_fields(), **data}, ensure_ascii=False) + "\n")
 
 def run(question, model, key, base_url, python, runs_dir, approved_pdf=None, approved_vendor=None):
     run_dir = runs_dir / (datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8])

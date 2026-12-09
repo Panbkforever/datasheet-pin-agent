@@ -1,5 +1,6 @@
 """LangGraph 多轮会话节点；会话状态由 checkpointer 持久化。"""
 import json
+import hashlib
 import re
 from pathlib import Path
 from typing import Any, TypedDict
@@ -8,6 +9,7 @@ from extract_tools import VENDORS, extract_single_pdf
 from query_tools import list_extractions, find_package_pins, find_pin_in_all_packages
 from model_client import glm_request
 from agent import TOOLS, record
+from trace_utils import span, traced_model
 
 SET_CONTEXT = {"type":"function","function":{
     "name":"set_document_context",
@@ -134,10 +136,11 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
         prompt = [{"role": "system", "content": INTENT_PROMPT + "\n当前任务状态：" + json.dumps(context, ensure_ascii=False)},
                   *recent_messages(state.get("messages", []))]
         try:
-            task = parse_task_intent(model_call(prompt, model, key, base_url, []))
-        except (RuntimeError, ValueError, KeyError, TypeError):
+            task = parse_task_intent(traced_model(record, trace, "intent_model", model_call, prompt, model, key, base_url, []))
+        except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+            record(trace, "intent_fallback", error_type=type(exc).__name__)
             task = {"intent": "unknown", "pin": None, "package": None}
-        record(trace, "task_intent", **task)
+        record(trace, "task_intent", prompt_version=hashlib.sha256((INTENT_PROMPT+SYSTEM).encode("utf-8")).hexdigest()[:16], **task)
         return {"task_intent": task}
 
     def preflight_node(state: ChatState):
@@ -173,7 +176,7 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
             guidance += "\n工具错误、无匹配或结果无效时不得声称查询或抽取成功；警告应如实说明。"
         prompt=[{"role":"system","content":SYSTEM+"\n当前任务状态："+json.dumps(context,ensure_ascii=False)+guidance},
                 *recent_messages(state.get("messages",[]))]
-        response=model_call(prompt,model,key,base_url,TOOLS_CHAT)
+        response=traced_model(record,trace,"agent_model",model_call,prompt,model,key,base_url,TOOLS_CHAT)
         msg=response["choices"][0]["message"]
         update={"messages":[*state.get("messages",[]),msg],"last_message":msg,"steps":state.get("steps",0)+1}
         if not msg.get("tool_calls"):
@@ -191,9 +194,11 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
             try:
                 args=json.loads(call.get("function",{}).get("arguments","{}"))
                 if not isinstance(args,dict): raise ValueError("工具参数必须是对象")
-                record(trace,"tool_call",tool=name,arguments=args)
+                record(trace,"tool_call",tool=name,arguments=args,tool_call_id=call.get("id"))
                 if name=="set_document_context":
-                    new,error=context_from_input(state.get("latest_user",""),args.get("pdf_path"),args.get("vendor"))
+                    with span(record, trace, "tool_execution", tool="set_document_context", tool_call_id=call.get("id")):
+                        record(trace,"tool_execution",tool="set_document_context",arguments=args,tool_call_id=call.get("id"))
+                        new,error=context_from_input(state.get("latest_user",""),args.get("pdf_path"),args.get("vendor"))
                     if error: result={"status":"error","message":error}
                     else:
                         if new["current_pdf"]==doc["current_pdf"] and new["vendor"]==doc["vendor"]:
@@ -201,14 +206,18 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
                             new["selected_package"]=doc["selected_package"]
                         doc.update(new); result={"status":"ok",**doc}
                 elif name=="list_extractions":
-                    result=list_extractions(runs_dir)
+                    with span(record, trace, "tool_execution", tool="list_extractions", tool_call_id=call.get("id")):
+                        record(trace,"tool_execution",tool="list_extractions",arguments=args,tool_call_id=call.get("id"))
+                        result=list_extractions(runs_dir)
                 elif name=="find_pin_in_all_packages":
                     requested_run=args.get("run_id")
                     explicit_run=isinstance(requested_run,str) and bool(requested_run) and requested_run in state.get("latest_user","")
                     if doc["current_pdf"] and requested_run != doc["last_run_id"] and not explicit_run:
                         result={"status":"error","message":"该记录不是当前文件的最新结果；请明确指定运行编号，或先处理当前文件。"}
                     else:
-                        result=find_pin_in_all_packages(runs_dir,requested_run,args.get("pin"))
+                        with span(record, trace, "tool_execution", tool="find_pin_in_all_packages", tool_call_id=call.get("id")):
+                            record(trace,"tool_execution",tool="find_pin_in_all_packages",arguments=args,tool_call_id=call.get("id"))
+                            result=find_pin_in_all_packages(runs_dir,requested_run,args.get("pin"))
                 elif name=="find_package_pins":
                     requested_run=args.get("run_id")
                     explicit_run=isinstance(requested_run,str) and bool(requested_run) and requested_run in state.get("latest_user","")
@@ -225,10 +234,14 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
                         # If no package was selected by the user, do not let the model silently
                         # choose one when the same pin may exist in several packages.
                         if task.get("intent") == "query_pin" and pin and not (mentioned or referenced or understood):
-                            result = find_pin_in_all_packages(runs_dir, requested_run, pin)
+                            with span(record, trace, "tool_execution", tool="find_pin_in_all_packages", tool_call_id=call.get("id")):
+                                record(trace,"tool_execution",tool="find_pin_in_all_packages",arguments={"run_id":requested_run,"pin":pin},tool_call_id=call.get("id"))
+                                result = find_pin_in_all_packages(runs_dir, requested_run, pin)
                             result["scope"] = "all_packages"
                         else:
-                            result=find_package_pins(runs_dir,requested_run,package,pin,args.get("offset",0))
+                            with span(record, trace, "tool_execution", tool="find_package_pins", tool_call_id=call.get("id")):
+                                record(trace,"tool_execution",tool="find_package_pins",arguments=args,tool_call_id=call.get("id"))
+                                result=find_package_pins(runs_dir,requested_run,package,pin,args.get("offset",0))
                             if result.get("status")=="ok" and requested_run==doc["last_run_id"]:
                                 doc["selected_package"]=result.get("package")
                 elif name=="extract_single_pdf":
@@ -241,13 +254,16 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
                     elif extracted is not None:
                         result={"status":"already_run","message":"本轮已执行抽取，不重复执行。","previous_result":extracted}
                     else:
-                        result=extract(args,run_dir,python); extracted=result
+                        with span(record, trace, "tool_execution", tool="extract_single_pdf", tool_call_id=call.get("id")):
+                            record(trace,"tool_execution",tool="extract_single_pdf",arguments=args,tool_call_id=call.get("id"))
+                            result=extract(args,run_dir,python)
+                        extracted=result
                         if result.get("status")=="completed":
                             doc["last_run_id"]=run_dir.name;doc["selected_package"]=None
                 else: result={"status":"error","message":"未知工具。"}
             except (TypeError,ValueError,OSError) as exc:
                 result={"status":"error","message":str(exc)}
-            record(trace,"tool_result",tool=name,result=result)
+            record(trace,"tool_result",tool=name,result=result,tool_call_id=call.get("id"))
             outcomes.append({"tool": name, "result": result})
             messages.append({"role":"tool","tool_call_id":call["id"],"content":json.dumps(result,ensure_ascii=False)})
         return {"messages":messages,"extraction_result":extracted,"tool_results":outcomes,**doc}
