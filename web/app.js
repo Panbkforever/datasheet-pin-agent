@@ -18,7 +18,7 @@ function toast(message) {
 function setBusy(value) {
   app.busy=value; $("thinking").hidden=!value;
   $("sendButton").disabled=value; $("messageInput").disabled=value;
-  $("newChat").disabled=value; $("openDocument").disabled=value; $("changeDocument").disabled=value;
+  $("newChat").disabled=value; $("openDocument").disabled=value; $("openTrace").disabled=value; $("changeDocument").disabled=value;
   document.querySelectorAll(".session-item,.session-action,.suggestion").forEach((el)=>el.disabled=value);
 }
 function icon() {
@@ -215,6 +215,18 @@ $("deleteConfirm").addEventListener("click",async()=>{
 });
 $("newChat").addEventListener("click",()=>newSession().catch((e)=>toast(e.message)));
 $("toggleSidebar").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
+$("openTrace").addEventListener("click",async()=>{
+  if(!app.session){toast("请先选择一个有对话记录的会话。");return;}
+  const viewer=window.open("about:blank","_blank");
+  $("openTrace").disabled=true;
+  try {
+    const data=await api("/api/sessions/"+encodeURIComponent(app.session)+"/trace",{method:"POST",body:"{}"});
+    const url="http://127.0.0.1:19090/reports/"+encodeURIComponent(data.report_id)+"/dummy?dataset=datasheet_trace_replay&subset=default&tab=predictions&root_path="+encodeURIComponent(data.root_path);
+    if(viewer){viewer.opener=null;viewer.location.href=url;}
+    else {toast("Trace 已导出，请允许弹窗后重试。");}
+  } catch(e){if(viewer)viewer.close();toast(e.message);}
+  finally{$("openTrace").disabled=app.busy;}
+});
 $("openDocument").addEventListener("click",openDocument);
 $("changeDocument").addEventListener("click",openDocument);
 $("documentSelect").addEventListener("change",(e)=>{

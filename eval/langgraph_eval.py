@@ -128,9 +128,20 @@ def main():
     parser.add_argument("--live",action="store_true",help="真实调用配置的 GLM，可能产生费用；抽取仍禁用")
     parser.add_argument("--case",help="案例 ID；live 模式必须指定一条")
     parser.add_argument("--cases-file",type=Path,default=CASE_PATH,help="自定义 JSONL 案例文件")
-    args=parser.parse_args();MODE="live" if args.live else "mock";SELECTED_CASE=args.case
+    parser.add_argument("--import-runs",nargs="+",metavar="RUN_ID",help="只读导入历史会话运行编号，不调用模型、不评分")
+    args=parser.parse_args();MODE="replay" if args.import_runs else ("live" if args.live else "mock");SELECTED_CASE=args.case
+    if args.import_runs and (args.live or args.case): parser.error("--import-runs 不能与 --live 或 --case 一起使用")
     if args.live and not args.case: parser.error("--live 必须用 --case 指定单条案例")
-    cases=[json.loads(x) for x in args.cases_file.read_text(encoding="utf-8").splitlines() if x.strip()]
+    if args.import_runs:
+        if len(set(args.import_runs)) != len(args.import_runs): parser.error("运行编号不能重复")
+        cases=[]
+        for run_id in args.import_runs:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",run_id): parser.error("无效的运行编号")
+            path=(AGENT/"runs"/run_id/"events.jsonl").resolve()
+            if (AGENT/"runs").resolve() not in path.parents or not path.is_file(): parser.error("找不到对应 Trace: "+run_id)
+            cases.append({"id":run_id,"description":"历史对话 "+run_id,"import_trace":str(path)})
+    else:
+        cases=[json.loads(x) for x in args.cases_file.read_text(encoding="utf-8").splitlines() if x.strip()]
     ids=[c.get("id") for c in cases]
     if any(not isinstance(x,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",x) for x in ids) or len(ids)!=len(set(ids)):
         parser.error("案例 ID 必须唯一，且只包含字母、数字、下划线或横线")
@@ -142,9 +153,19 @@ def main():
     from evalscope.api.evaluator import InferenceResult
     from evalscope.api.metric import Score
     from evalscope.api.model import ModelOutput
-    from evalscope.api.registry import register_benchmark
+    from trace_adapter import convert_traces
+    from evalscope.api.registry import register_benchmark, register_metric
+    from evalscope.api.metric.metric import Metric
 
-    @register_benchmark(BenchmarkMeta(name="datasheet_agent_custom",pretty_name="Datasheet Agent Process",description="多轮芯片手册 Agent 流程规则评测；不评估 PDF 事实准确性。",dataset_id=str(args.cases_file.resolve()),subset_list=["default"],metric_list=["acc"],eval_split="test",few_shot_num=0,prompt_template="{question}"))
+    @register_metric("trace_imported")
+    class TraceImported(Metric):
+        def apply(self, predictions, references):
+            raise NotImplementedError("历史轨迹只检查导入是否成功，不进行质量评分")
+
+    bench_name="datasheet_trace_replay" if MODE == "replay" else "datasheet_agent_custom"
+    title="历史对话 Trace（未评分）" if MODE == "replay" else "Datasheet Agent Process"
+    description="仅导入历史对话轨迹，trace_imported 表示导入成功，不代表对 Agent 质量评分。" if MODE == "replay" else "多轮芯片手册 Agent 流程规则评测；不评估 PDF 事实准确性。"
+    @register_benchmark(BenchmarkMeta(name=bench_name,pretty_name=title,description=description,dataset_id=str(args.cases_file.resolve()),subset_list=["default"],metric_list=["trace_imported"] if MODE == "replay" else ["acc"],eval_split="test",few_shot_num=0,prompt_template="{question}"))
     class DatasheetAdapter(DefaultDataAdapter):
         def record_to_sample(self, record):
             return Sample(input=record["description"],target="",metadata=record)
@@ -153,16 +174,29 @@ def main():
             dataset=build_dataset_from_records(records,self.record_to_sample,name="default",location=str(args.cases_file.resolve()),limit=self.limit,repeats=self.repeats,shuffle=False,seed=self.seed)
             return DatasetDict({"default":dataset}),None
         def _on_inference(self, model, sample):
-            result=run_case(sample.metadata,MODE,BATCH_DIR)
-            output=ModelOutput.from_content(model=model.name,content=json.dumps(result,ensure_ascii=False))
+            if MODE == "replay":
+                path=sample.metadata["import_trace"]
+                events=[json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+                answer=next((e.get("answer","") for e in reversed(events) if e.get("event")=="final"),"")
+                result={"case_id":sample.metadata["id"],"mode":"replay","turns":[{"trace":path,"answer":answer}],
+                        "manual_review_status":"pending","scope":"历史对话仅展示，未评测"}
+            else:
+                result=run_case(sample.metadata,MODE,BATCH_DIR)
+            trace,messages=convert_traces([turn["trace"] for turn in result["turns"]])
+            answer=result["turns"][-1].get("answer","") if result.get("turns") else ""
+            output=ModelOutput.from_content(model=model.name,content=answer)
             output.metadata=result
-            return InferenceResult(output=output)
+            return InferenceResult(output=output,messages=messages,trace=trace)
         def match_score(self, original_prediction, filtered_prediction, reference, task_state):
             result=task_state.output.metadata or {}
+            if MODE == "replay":
+                return Score(value={"trace_imported":1.0},main_score_name="trace_imported",prediction=original_prediction,
+                             explanation="仅表示历史 Trace 导入成功，不是对 Agent 质量或最终回答的评分。",
+                             metadata={"scope":"对话未评分","case_id":result.get("case_id")})
             if not isinstance(result, dict) or type(result.get("process_passed")) is not bool:
                 raise ValueError("评测结果缺失或无效，不能计作 Agent 答错")
             return Score(prediction=original_prediction,extracted_prediction=filtered_prediction,value={"acc":float(result.get("process_passed",False))},main_score_name="acc",metadata={"case_id":result.get("case_id"),"mode":MODE,"manual_review_status":"pending","scope":result.get("scope"),"turns":result.get("turns")})
     print("评测模式:",MODE,"；结果目录:",BATCH_DIR,flush=True)
-    run_task(task_cfg=TaskConfig(model="dummy",eval_type="mock_llm",datasets=["datasheet_agent_custom"],eval_batch_size=1,work_dir=str(BATCH_DIR/"evalscope")))
+    run_task(task_cfg=TaskConfig(model="dummy",eval_type="mock_llm",datasets=[bench_name],eval_batch_size=1,work_dir=str(BATCH_DIR),no_timestamp=True))
 
 if __name__=="__main__": main()

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import subprocess
 import sys
 import threading
 import uuid
@@ -23,6 +24,7 @@ from extract_tools import ROOT, VENDORS
 WEB = Path(__file__).resolve().parent
 SESSIONS = HOME / "sessions"
 DB = SESSIONS / "checkpoints.sqlite"
+RUNS = HOME / "runs"
 JOBS = {}
 JOBS_LOCK = threading.Lock()
 TOKEN = secrets.token_urlsafe(32)
@@ -169,6 +171,50 @@ def delete_session(sid):
         lock.close()
 
 
+def export_session_traces(sid):
+    """Convert this session's existing turns without rerunning the agent or model."""
+    session_config(sid)
+    lock = lock_session(sid)
+    try:
+        snapshot(sid)
+        runs = []
+        if RUNS.is_dir():
+            for folder in sorted(RUNS.iterdir()):
+                if not folder.is_dir() or folder.is_symlink() or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",folder.name):
+                    continue
+                event_file = folder / "events.jsonl"
+                if not event_file.is_file(): continue
+                try:
+                    with event_file.open(encoding="utf-8") as stream:
+                        for line in stream:
+                            item = json.loads(line)
+                            if item.get("event") == "start":
+                                if item.get("session_id", item.get("thread_id")) == sid:
+                                    runs.append(folder.name)
+                                break
+                except (OSError, ValueError, TypeError):
+                    continue
+        if not runs: raise ValueError("当前会话还没有可查看的 Trace。")
+        if len(runs) > 100: raise ValueError("当前会话超过 100 轮，请使用命令行分批导出。")
+        python = HOME / "eval" / ".venv" / "bin" / "python"
+        if not python.is_file(): raise RuntimeError("尚未安装 EvalScope 评测环境。")
+        try:
+            result = subprocess.run([str(python),str(HOME/"eval"/"langgraph_eval.py"),"--import-runs",*runs],
+                                    cwd=HOME,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=120,check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Trace 导出超时，请稍后重试。") from exc
+        if result.returncode != 0: raise RuntimeError("Trace 导出失败，请检查 EvalScope 环境和运行记录。")
+        marker = "结果目录:"
+        paths = [line.split(marker,1)[1].strip() for line in result.stdout.splitlines() if marker in line]
+        if len(paths)!=1: raise RuntimeError("Trace 报告路径无法确认。")
+        report=Path(paths[0]).resolve()
+        if report.parent != (HOME/"eval"/"reports").resolve() or not re.fullmatch(r"replay_[a-f0-9]{10}",report.name):
+            raise RuntimeError("Trace 报告路径无效。")
+        return {"report_id":report.name,"count":len(runs),"root_path":str(report.parent)}
+    finally:
+        lock.close()
+
+
 def use_document(sid, path, vendor):
     if not isinstance(path, str) or not isinstance(vendor, str):
         raise ValueError("请选择 PDF 和厂商")
@@ -304,9 +350,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/sessions":
                 sid = create_session()
                 return self.response(201, {"id": sid})
-            match = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{1,80})/(document|messages|rename|delete)", path)
+            match = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{1,80})/(document|messages|rename|delete|trace)", path)
             if match:
                 sid, action = match.groups()
+                if action == "trace":
+                    return self.response(200, export_session_traces(sid))
                 if action == "document":
                     return self.response(200, {"context": use_document(sid, data.get("path"), data.get("vendor"))})
                 if action == "rename":

@@ -67,7 +67,7 @@ eval/.venv/bin/python eval/langgraph_eval.py --live --case multi_turn
 
 ### Trace 格式
 
-网页每轮使用 `runs/<run_id>/events.jsonl`；新版记录 `trace_id`、`session_id`、`run_id`、`span_id`、`parent_span_id`、步骤开始/结束、耗时及状态。每次模型调用的实际 usage 在 `model_usage` 事件中记录，接口未返回时为 null。`tool_call` 是模型请求；`tool_execution` 是程序真正执行的工具和参数，两者通过 `tool_call_id` 关联。旧日志没有新增字段，不能用旧数据推算不存在的耗时或 token。失败和异常会保留类型；日志不应记录密钥。该 JSONL 是本项目的轻量 Trace，不是 OpenTelemetry 导出格式，EvalScope 的原生 Agent Trace 展示尚未接入。
+网页每轮使用 `runs/<run_id>/events.jsonl`；新版记录 `trace_id`、`session_id`、`run_id`、`span_id`、`parent_span_id`、步骤开始/结束、耗时及状态。每次模型调用的实际 usage 在 `model_usage` 事件中记录，接口未返回时为 null。`tool_call` 是模型请求；`tool_execution` 是程序真正执行的工具和参数，两者通过 `tool_call_id` 关联。旧日志没有新增字段，不能用旧数据推算不存在的耗时或 token。失败和异常会保留类型；日志不应记录密钥。该 JSONL 是本项目的轻量 Trace，不是 OpenTelemetry 导出格式，评测报告可将 JSONL 转换为 EvalScope 的 AgentTrace 并在样本详情中展示。旧记录未记录的模型原始回复会标明“未记录”；历史 Trace 的 trace_imported 仅表示导入成功，不代表质量评分。
 
 若希望评测真实文档的**已有抽取结果**，可复制修改 `real_case.example.jsonl`，设置 `setup=existing_result`、PDF 绝对路径、厂商和 `run_id`，然后显式指定：
 
@@ -76,3 +76,18 @@ eval/.venv/bin/python eval/langgraph_eval.py --live --cases-file eval/real_case.
 ```
 
 该模式仍不重新执行 PDF 抽取；程序会检查 PDF 名称和厂商是否与运行摘要一致，并在单独数据库中运行会话。历史结果可能本身有误，查询到的结果不可自动作为 PDF 金标准。示例依赖对应机器上的文件和历史运行，缺失时需修改案例。自定义文件中的 `id` 必须唯一，且仅使用字母、数字、下划线和横线。
+
+
+### 查看会话 Trace
+
+在芯片手册助手中选择会话后，点击右上角“查看 Trace”。系统会将该会话最多 100 轮历史记录转换到 EvalScope，并打开对应的样本页；此操作不会调用模型或重新抽取。样本中可以展开模型步骤、工具参数与返回值。报告名“历史对话 Trace（未评分）”，`trace_imported` 只表示导入成功，不是 Agent 正确率。
+
+也可以在服务器上手动导入指定运行：
+
+```bash
+cd /root/autodl-tmp/agent
+eval/.venv/bin/python eval/langgraph_eval.py --import-runs 运行编号1 运行编号2
+./eval/dashboard.sh
+```
+
+EvalScope 仪表盘只监听服务器的 `127.0.0.1:19090`。本机启动器会建立 SSH 本地端口转发，在本机访问 `http://127.0.0.1:19090/`。旧版日志中没有采集的中间输出不会被补造。Trace 可能包含用户输入和文档内容，报告仅保存在本机和服务器的用户目录，不要直接上传公开仓库。

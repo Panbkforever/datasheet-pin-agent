@@ -95,6 +95,22 @@ class WebTest(unittest.TestCase):
         self.assertTrue(any(x["id"]==sid for x in self.request("/api/sessions")["sessions"]))
 
 
+    def test_export_trace_is_scoped_to_selected_session(self):
+        from types import SimpleNamespace
+        sid=self.request("/api/sessions",{})["id"]
+        other=self.request("/api/sessions",{})["id"]
+        runs=self.root/"runs";runs.mkdir()
+        for name,owner in (("run_a",sid),("run_b",other)):
+            p=runs/name;p.mkdir()
+            (p/"events.jsonl").write_text(json.dumps({"event":"start","session_id":owner})+"\n")
+        exe=self.root/"eval"/".venv"/"bin"/"python";exe.parent.mkdir(parents=True);exe.touch()
+        report=self.root/"eval"/"reports"/"replay_123456abcd"
+        fake=SimpleNamespace(returncode=0,stdout="评测模式: replay ；结果目录: "+str(report)+"\n")
+        with patch.object(web,"HOME",self.root), patch.object(web,"RUNS",runs), patch.object(web.subprocess,"run",return_value=fake) as call:
+            result=self.request("/api/sessions/"+sid+"/trace",{})
+        self.assertEqual(result,{"report_id":"replay_123456abcd","count":1,"root_path":str(report.parent)})
+        self.assertIn("run_a",call.call_args.args[0]);self.assertNotIn("run_b",call.call_args.args[0])
+
     def test_rename_and_delete_sessions(self):
         first=self.request("/api/sessions",{})["id"]
         second=self.request("/api/sessions",{})["id"]

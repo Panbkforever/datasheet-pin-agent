@@ -20,3 +20,7 @@ eval/install2.log
 eval/.wheels/
 eval/install3.log
 eval/smoke.log
+eval/.service-wheels/
+eval/service-install.log
+eval/trace-smoke.log
+eval/replay-smoke.log

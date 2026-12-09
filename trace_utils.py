@@ -39,4 +39,10 @@ def traced_model(record, path, name, model_call, messages, model, key, base_url,
     with span(record, path, name, model=model):
         response = model_call(messages, model, key, base_url, tools)
         record(path, "model_usage", name=name, model=model, usage=response.get("usage") if isinstance(response, dict) else None)
+        try:
+            message=response["choices"][0]["message"]
+            content=message.get("content")
+            record(path, "model_output", name=name, content=content if isinstance(content,str) else None)
+        except (TypeError, KeyError, IndexError, AttributeError):
+            pass
         return response
