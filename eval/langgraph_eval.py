@@ -69,9 +69,9 @@ def score_turn(spec, events):
     for tool in spec.get("forbidden_tools",[]): add("not_executed:"+tool,not any(e.get("tool")==tool for e in actual))
     for tool,expected in spec.get("expected_arguments",{}).items():
         add("arguments:"+tool,any(e.get("tool")==tool and all(str((e.get("arguments") or {}).get(k,"")).casefold()==str(v).casefold() for k,v in expected.items()) for e in actual))
-    if spec.get("expected_match_packages"):
+    if "expected_match_packages" in spec:
         expected=set(spec["expected_match_packages"])
-        add("matching_packages",any({x.get("package") for x in (e.get("result") or {}).get("matches",[]) if isinstance(x,dict)}==expected for e in results))
+        add("matching_packages",any(isinstance(e.get("result"),dict) and isinstance(e["result"].get("matches"),list) and {x.get("package") for x in e["result"]["matches"] if isinstance(x,dict)}==expected for e in results))
     for part in spec.get("answer_contains",[]):
         add("answer_contains:"+part,any(part in str(e.get("answer","")) for e in events if e.get("event")=="final"))
     return {"checks":checks,"passed":all(c["passed"] for c in checks),"manual_review_status":"pending"}
