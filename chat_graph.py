@@ -10,6 +10,8 @@ from query_tools import list_extractions, find_package_pins, find_pin_in_all_pac
 from model_client import glm_request
 from agent import TOOLS, record
 from trace_utils import span, traced_model
+from session_state import transition_document
+from tool_policy import check_tool_call
 
 SET_CONTEXT = {"type":"function","function":{
     "name":"set_document_context",
@@ -54,8 +56,7 @@ def context_from_input(text, path, vendor):
         return None, "不支持的厂商。"
     if path not in text or not re.search(r'(?<![A-Za-z0-9])'+re.escape(vendor)+r'(?![A-Za-z0-9])',text,re.I):
         return None, "只有本轮用户明确提供的文件路径和厂商才能被设置，请直接提供。"
-    pdf=Path(path).expanduser()
-    if not pdf.is_absolute(): pdf=(Path.cwd()/pdf).resolve()
+    pdf=Path(path).expanduser().resolve()
     if not pdf.is_file() or pdf.suffix.lower()!='.pdf':
         return None, "PDF 文件不存在或不是单个 PDF。"
     return {"current_pdf":str(pdf),"vendor":vendor,"last_run_id":None,"selected_package":None}, None
@@ -191,81 +192,59 @@ def build_chat_graph(*, checkpointer, model, key, base_url, trace, runs_dir, run
         outcomes=[]
         for call in state.get("last_message",{}).get("tool_calls") or []:
             name=call.get("function",{}).get("name")
+            call_id=call.get("id")
+            args={}
+            policy_recorded=False
+            call_recorded=False
             try:
                 args=json.loads(call.get("function",{}).get("arguments","{}"))
-                if not isinstance(args,dict): raise ValueError("工具参数必须是对象")
-                record(trace,"tool_call",tool=name,arguments=args,tool_call_id=call.get("id"))
-                if name=="set_document_context":
-                    with span(record, trace, "tool_execution", tool="set_document_context", tool_call_id=call.get("id")):
-                        record(trace,"tool_execution",tool="set_document_context",arguments=args,tool_call_id=call.get("id"))
-                        new,error=context_from_input(state.get("latest_user",""),args.get("pdf_path"),args.get("vendor"))
-                    if error: result={"status":"error","message":error}
-                    else:
-                        if new["current_pdf"]==doc["current_pdf"] and new["vendor"]==doc["vendor"]:
-                            new["last_run_id"]=doc["last_run_id"]
-                            new["selected_package"]=doc["selected_package"]
-                        doc.update(new); result={"status":"ok",**doc}
-                elif name=="list_extractions":
-                    with span(record, trace, "tool_execution", tool="list_extractions", tool_call_id=call.get("id")):
-                        record(trace,"tool_execution",tool="list_extractions",arguments=args,tool_call_id=call.get("id"))
-                        result=list_extractions(runs_dir)
-                elif name=="find_pin_in_all_packages":
-                    requested_run=args.get("run_id")
-                    explicit_run=isinstance(requested_run,str) and bool(requested_run) and requested_run in state.get("latest_user","")
-                    if doc["current_pdf"] and requested_run != doc["last_run_id"] and not explicit_run:
-                        result={"status":"error","message":"该记录不是当前文件的最新结果；请明确指定运行编号，或先处理当前文件。"}
-                    else:
-                        with span(record, trace, "tool_execution", tool="find_pin_in_all_packages", tool_call_id=call.get("id")):
-                            record(trace,"tool_execution",tool="find_pin_in_all_packages",arguments=args,tool_call_id=call.get("id"))
-                            result=find_pin_in_all_packages(runs_dir,requested_run,args.get("pin"))
-                elif name=="find_package_pins":
-                    requested_run=args.get("run_id")
-                    explicit_run=isinstance(requested_run,str) and bool(requested_run) and requested_run in state.get("latest_user","")
-                    if doc["current_pdf"] and requested_run != doc["last_run_id"] and not explicit_run:
-                        result={"status":"error","message":"该记录不是当前文件的最新结果；请明确指定运行编号，或先处理当前文件。"}
-                    else:
-                        package = args.get("package")
-                        pin = args.get("pin")
-                        text = state.get("latest_user", "")
-                        task = state.get("task_intent", {})
-                        mentioned = isinstance(package, str) and bool(package.strip()) and package.casefold() in text.casefold()
-                        referenced = bool(re.search(r"(?:这个|该|当前|上个|上一(?:个)?)封装", text))
-                        understood = isinstance(task.get("package"), str) and isinstance(package, str) and task["package"].casefold() == package.casefold()
-                        # If no package was selected by the user, do not let the model silently
-                        # choose one when the same pin may exist in several packages.
-                        if task.get("intent") == "query_pin" and pin and not (mentioned or referenced or understood):
-                            with span(record, trace, "tool_execution", tool="find_pin_in_all_packages", tool_call_id=call.get("id")):
-                                record(trace,"tool_execution",tool="find_pin_in_all_packages",arguments={"run_id":requested_run,"pin":pin},tool_call_id=call.get("id"))
-                                result = find_pin_in_all_packages(runs_dir, requested_run, pin)
-                            result["scope"] = "all_packages"
-                        else:
-                            with span(record, trace, "tool_execution", tool="find_package_pins", tool_call_id=call.get("id")):
-                                record(trace,"tool_execution",tool="find_package_pins",arguments=args,tool_call_id=call.get("id"))
-                                result=find_package_pins(runs_dir,requested_run,package,pin,args.get("offset",0))
-                            if result.get("status")=="ok" and requested_run==doc["last_run_id"]:
+                record(trace,"tool_call",tool=name,arguments=args,tool_call_id=call_id)
+                call_recorded=True
+                decision=check_tool_call(name,args,doc,state.get("latest_user", ""),extracted,extraction_requested)
+                record(trace,"tool_policy",tool=name,tool_call_id=call_id,allowed=decision["allowed"],reason=decision["reason"])
+                policy_recorded=True
+                if not decision["allowed"]:
+                    result={"status":"error","message":decision["message"]}
+                    if decision["reason"] == "already_run":
+                        result={"status":"already_run","message":decision["message"],"previous_result":extracted}
+                else:
+                    effective=name
+                    effective_args=args
+                    if name=="find_package_pins":
+                        package=args.get("package"); pin=args.get("pin"); text=state.get("latest_user", ""); task=state.get("task_intent",{})
+                        mentioned=package.casefold() in text.casefold()
+                        referenced=bool(re.search(r"(?:这个|该|当前|上个|上一(?:个)?)封装",text)) and bool(doc.get("selected_package")) and package.casefold()==doc["selected_package"].casefold()
+                        understood=isinstance(task.get("package"),str) and task["package"].casefold()==package.casefold()
+                        if task.get("intent")=="query_pin" and pin and not (mentioned or referenced or understood):
+                            effective="find_pin_in_all_packages"; effective_args={"run_id":args["run_id"],"pin":pin}
+                    with span(record,trace,"tool_execution",tool=effective,tool_call_id=call_id):
+                        record(trace,"tool_execution",tool=effective,arguments=effective_args,tool_call_id=call_id)
+                        if effective=="set_document_context":
+                            new,error=context_from_input(state.get("latest_user", ""),args["pdf_path"],args["vendor"])
+                            if error: result={"status":"error","message":error}
+                            else:
+                                doc=transition_document(doc,new)
+                                result={"status":"ok",**doc}
+                        elif effective=="list_extractions": result=list_extractions(runs_dir)
+                        elif effective=="find_pin_in_all_packages":
+                            result=find_pin_in_all_packages(runs_dir,effective_args["run_id"],effective_args["pin"])
+                            if effective!=name: result["scope"]="all_packages"
+                        elif effective=="find_package_pins":
+                            result=find_package_pins(runs_dir,args["run_id"],args["package"],args.get("pin"),args.get("offset",0))
+                            if result.get("status")=="ok" and args["run_id"]==doc["last_run_id"]:
                                 doc["selected_package"]=result.get("package")
-                elif name=="extract_single_pdf":
-                    if not doc["current_pdf"] or not doc["vendor"]:
-                        result={"status":"error","message":"请先明确提供 PDF 路径和厂商。"}
-                    elif not extraction_requested(state.get("latest_user","")):
-                        result={"status":"error","message":"本轮未明确要求抽取，不会自动运行。"}
-                    elif Path(str(args.get("pdf_path",""))).expanduser().resolve()!=Path(doc["current_pdf"]).resolve() or str(args.get("vendor","")).upper()!=doc["vendor"]:
-                        result={"status":"error","message":"工具参数与当前用户指定的文档不一致。"}
-                    elif extracted is not None:
-                        result={"status":"already_run","message":"本轮已执行抽取，不重复执行。","previous_result":extracted}
-                    else:
-                        with span(record, trace, "tool_execution", tool="extract_single_pdf", tool_call_id=call.get("id")):
-                            record(trace,"tool_execution",tool="extract_single_pdf",arguments=args,tool_call_id=call.get("id"))
+                        else:
                             result=extract(args,run_dir,python)
-                        extracted=result
-                        if result.get("status")=="completed":
-                            doc["last_run_id"]=run_dir.name;doc["selected_package"]=None
-                else: result={"status":"error","message":"未知工具。"}
+                            extracted=result
+                            if result.get("status")=="completed":
+                                doc["last_run_id"]=run_dir.name;doc["selected_package"]=None
             except (TypeError,ValueError,OSError) as exc:
+                if not call_recorded: record(trace,"tool_call",tool=name,tool_call_id=call_id)
+                if not policy_recorded: record(trace,"tool_policy",tool=name,tool_call_id=call_id,allowed=False,reason="invalid_arguments")
                 result={"status":"error","message":str(exc)}
-            record(trace,"tool_result",tool=name,result=result,tool_call_id=call.get("id"))
+            record(trace,"tool_result",tool=name,result=result,tool_call_id=call_id)
             outcomes.append({"tool": name, "result": result})
-            messages.append({"role":"tool","tool_call_id":call["id"],"content":json.dumps(result,ensure_ascii=False)})
+            messages.append({"role":"tool","tool_call_id":call_id,"content":json.dumps(result,ensure_ascii=False)})
         return {"messages":messages,"extraction_result":extracted,"tool_results":outcomes,**doc}
 
     def check_results_node(state: ChatState):

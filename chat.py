@@ -20,6 +20,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from agent import ROOT, record
 from trace_utils import trace_context, span
 from chat_graph import build_chat_graph, context_from_input, recent_messages
+from session_state import transition_document
 
 
 def init_run():
@@ -70,10 +71,7 @@ def set_document(graph,config,path,vendor):
     # /use 提供明确的用户输入；不得自行推断。
     doc,error=context_from_input(path+" "+vendor,path,vendor)
     if error: raise ValueError(error)
-    prev=snapshot.values or {}
-    if doc["current_pdf"]==prev.get("current_pdf") and doc["vendor"]==prev.get("vendor"):
-        doc["last_run_id"]=prev.get("last_run_id")
-        doc["selected_package"]=prev.get("selected_package")
+    doc=transition_document(snapshot.values or {},doc)
     graph.update_state(config,doc,as_node="model")
     return doc
 
